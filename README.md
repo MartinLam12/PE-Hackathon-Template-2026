@@ -248,19 +248,25 @@ docker compose --profile monitoring up -d --build
 
 | Tier | Evidence |
 |------|----------|
-| Bronze | Structured logs + `/metrics` + manual curl checks |
-| Silver | 5 alert rules + Alertmanager + webhook + health-watch (60 s) |
+| Bronze | Structured logs + `/metrics` (aggregated across gunicorn workers) + manual curl checks |
+| Silver | 6 alert rules + Alertmanager + webhook + health-watch (60 s) |
 | Gold | Grafana dashboard (6 panels) + [runbooks.md](docs/runbooks.md) |
 
 | URL | Service |
 |-----|---------|
 | http://localhost:8080/health | Liveness |
-| http://localhost:8080/metrics | Prometheus metrics |
+| http://localhost:8080/metrics | Prometheus metrics (also scraped per-instance at `app1:5000`, `app2:5000`) |
 | http://localhost:9090 | Prometheus |
 | http://localhost:9093 | Alertmanager |
 | http://localhost:3000 | Grafana (admin/admin) |
 
 Test alerts: `./scripts/demo_incident.sh`
+
+`/metrics` is reachable through nginx for manual inspection. Prometheus does
+not use that path — it scrapes each app instance directly, because scraping
+through a load balancer interleaves two instances' counters into one series.
+Nothing on `/metrics` is sensitive, but a real deployment would keep it off
+the public listener.
 
 ## Reliability roadmap status
 
@@ -342,7 +348,7 @@ The suite is split by scope:
 
 Both suites share `tests/conftest.py`, which swaps Postgres for a throwaway SQLite file so no live database is needed.
 
-Current coverage: **100%** (44 tests). See [docs/coverage-gaps-for-person-1.md](docs/coverage-gaps-for-person-1.md).
+Current coverage: **100%** (57 tests, gate at 90%). See [docs/coverage-gaps-for-person-1.md](docs/coverage-gaps-for-person-1.md).
 
 ## CI
 

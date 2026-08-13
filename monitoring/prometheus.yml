@@ -12,11 +12,18 @@ alerting:
             - alertmanager:9093
 
 scrape_configs:
+  # Scrape each app instance directly, never through nginx. Behind the load
+  # balancer, consecutive scrapes land on different instances, so one target
+  # would report a counter that jumps between two unrelated series — which
+  # Prometheus reads as a reset and rate() turns into nonsense. Per-instance
+  # targets also make up{} mean "this instance is down" instead of "everything
+  # is down"; sum() across instances gives the fleet total.
   - job_name: shortener
     metrics_path: /metrics
     static_configs:
       - targets:
-          - nginx:80
+          - app1:5000
+          - app2:5000
 
   - job_name: cadvisor
     static_configs:

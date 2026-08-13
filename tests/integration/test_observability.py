@@ -12,7 +12,8 @@ def test_metrics_endpoint_returns_prometheus_text(client):
     assert response.status_code == 200
     assert "text/plain" in response.content_type
     body = response.get_data(as_text=True)
-    assert "shortener_app_requests_total" in body or "flask_http_request" in body
+    assert "flask_http_request_total" in body
+    assert "flask_http_request_duration_seconds_bucket" in body
 
 
 def test_metrics_works_when_database_is_down(client):
@@ -31,3 +32,23 @@ def test_requests_are_structured_logged(client, app):
         if call.args and call.args[0].startswith("request method=")
     ]
     assert "/health" in logged_paths
+
+
+def test_multiproc_env_selects_gunicorn_metrics(monkeypatch, tmp_path):
+    """With PROMETHEUS_MULTIPROC_DIR set, metrics aggregate across workers.
+
+    This is the branch that stops a scrape from returning one gunicorn
+    worker's private counters — see docs/observability.md.
+    """
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
+
+    import flask
+
+    from app.observability import _build_metrics
+
+    metrics = _build_metrics(flask.Flask(__name__))
+
+    assert type(metrics).__name__ == "GunicornInternalPrometheusMetrics"
+    # The endpoint must still be registered on the app — the non-Internal
+    # variant silently drops it and serves nothing at /metrics.
+    assert "/metrics" in {r.rule for r in metrics.app.url_map.iter_rules()}

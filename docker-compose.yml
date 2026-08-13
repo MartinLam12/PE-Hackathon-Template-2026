@@ -17,6 +17,9 @@ x-app: &app
     GUNICORN_WORKERS: 4
     GUNICORN_THREADS: 8
     DB_MAX_CONNECTIONS: 8
+    # Aggregate metrics across gunicorn workers instead of returning
+    # whichever worker answered the scrape. See gunicorn.conf.py.
+    PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus_multiproc
   healthcheck:
     test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/health')\""]
     interval: 5s
@@ -90,7 +93,8 @@ services:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
     depends_on:
-      - nginx
+      - app1
+      - app2
       - cadvisor
 
   alertmanager:
@@ -113,6 +117,7 @@ services:
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       WEBHOOK_BRIDGE_HOST: 0.0.0.0
       WEBHOOK_BRIDGE_PORT: 5002
+      PYTHONPATH: /app
 
   cadvisor:
     profiles: ["monitoring"]
@@ -156,5 +161,6 @@ services:
         done
     environment:
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      PYTHONPATH: /app
     depends_on:
       - nginx

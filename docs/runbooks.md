@@ -4,15 +4,43 @@ Step-by-step guides for alerts defined in [`monitoring/alert_rules.yml`](../moni
 
 ---
 
-## ShortenerDown (critical)
+## ShortenerInstanceDown (warning)
 
-**Trigger:** Prometheus cannot scrape `/metrics` through nginx for 1 minute.
+**Trigger:** Prometheus cannot scrape one app instance for 1 minute. The alert
+label `instance` names which one.
 
-**What it means:** The load-balanced app is unreachable or not exporting metrics.
+**What it means:** A single instance is unreachable. Nginx ejects it after 2
+failed attempts and keeps serving from the survivor, so **users may see nothing
+at all** — capacity is halved but the service is up. Treat it as urgent-but-not-
+paging, and fix it before the second instance follows.
 
 ### Diagnose
 
-1. Check Grafana **Scrape health** stat panel — should be `0`.
+1. Grafana **Scrape health** panel — one series at `0`, the other at `1`.
+2. `docker compose ps` — find the unhealthy container.
+3. `docker compose logs --tail=100 app1` (or `app2`) — look for the crash.
+4. Confirm the survivor is carrying the load: request rate should be unchanged,
+   p95 higher.
+
+### Remediate
+
+1. Restart the dead instance: `docker compose restart app1`
+2. Confirm its scrape health returns to `1` within ~30 s.
+3. If it dies again immediately, check Postgres connection limits — 2 instances
+   x 4 workers x 8 pooled connections is 64 worst case (see `docker-compose.yml`).
+
+---
+
+## ShortenerDown (critical)
+
+**Trigger:** No app instance has been scrapable for 1 minute — a full outage.
+
+**What it means:** Every instance is unreachable or not exporting metrics. Users
+are getting errors right now.
+
+### Diagnose
+
+1. Check Grafana **Scrape health** stat panel — all series should be `0`.
 2. Run manual checks:
    ```bash
    curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080/health

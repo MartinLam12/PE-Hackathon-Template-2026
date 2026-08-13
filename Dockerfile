@@ -23,9 +23,14 @@ EXPOSE 5000
 # an instance could only ever handle 2 concurrent requests. Tunable via env so
 # the load test can be re-run at different settings without a rebuild.
 ENV GUNICORN_WORKERS=4 \
-    GUNICORN_THREADS=8
+    GUNICORN_THREADS=8 \
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus_multiproc
+
+# Workers write metric mmap files here and a scrape aggregates across them.
+# gunicorn.conf.py empties it on boot; this just guarantees it exists.
+RUN mkdir -p /tmp/prometheus_multiproc
 
 # exec the venv's gunicorn directly rather than going through `uv run`, so the
 # gunicorn master is PID 1. That gets it SIGTERM on `docker stop` (graceful
 # shutdown) and makes "kill PID 1" a genuine process-death chaos test.
-CMD ["sh", "-c", "exec /app/.venv/bin/gunicorn -b 0.0.0.0:5000 -k gthread -w ${GUNICORN_WORKERS} --threads ${GUNICORN_THREADS} --worker-tmp-dir /dev/shm --access-logfile - run:app"]
+CMD ["sh", "-c", "exec /app/.venv/bin/gunicorn -c gunicorn.conf.py -b 0.0.0.0:5000 -k gthread -w ${GUNICORN_WORKERS} --threads ${GUNICORN_THREADS} --worker-tmp-dir /dev/shm run:app"]

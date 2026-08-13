@@ -2,7 +2,7 @@
 
 Generated from `uv run pytest --cov=app --cov-report=term-missing`.
 
-**44 tests, 100% coverage** — exceeds Reliability Silver (50%) and Gold (70%) targets.
+**57 tests, 100% coverage** (CI gate: 90%) — exceeds Reliability Silver (50%) and Gold (70%) targets.
 
 | Module | Coverage |
 |---|---|

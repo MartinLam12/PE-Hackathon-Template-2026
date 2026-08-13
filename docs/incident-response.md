@@ -36,7 +36,7 @@ flowchart TB
 | Capability | Where |
 |------------|-------|
 | Structured logging | `app/observability.py` — timestamp, level, method, path, status, duration |
-| Request + error metrics | `/metrics` via prometheus-flask-exporter + custom counters |
+| Request + error metrics | `/metrics` via prometheus-flask-exporter, aggregated across gunicorn workers |
 | Manual status checks | `curl /health`, `curl /metrics`, `docker compose ps`, `docker compose logs` |
 
 Details: [observability.md](observability.md)
@@ -46,7 +46,8 @@ Details: [observability.md](observability.md)
 | Capability | Where |
 |------------|-------|
 | Alert routing | Prometheus → Alertmanager → `scripts/alert_webhook_bridge.py` → `ALERT_WEBHOOK_URL` |
-| Service down | `ShortenerDown` rule (`up{job="shortener"} == 0`, 1 min) |
+| Instance down | `ShortenerInstanceDown` (`up{job="shortener"} == 0`, 1 min) — fires per instance while nginx serves from the survivor |
+| Full outage | `ShortenerDown` (`sum(up{job="shortener"}) == 0`, 1 min) |
 | Error rate | `HighErrorRate` (5xx > 5%, 2 min), `HighClientErrorRate` (4xx > 20%) |
 | CPU / memory | `HighAppCPU`, `HighAppMemory` from cAdvisor container metrics |
 | Backup health poll | `health-watch` service — polls `/health` every 60 s |

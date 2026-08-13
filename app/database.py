@@ -7,7 +7,12 @@ from werkzeug.exceptions import ServiceUnavailable
 
 db = DatabaseProxy()
 
-NO_DB_ENDPOINTS = {"health"}
+# Endpoints that must answer even when Postgres is unreachable. /health is
+# probed by the load balancer, so making it depend on the database would pull
+# otherwise-healthy instances out of rotation during a database incident.
+# /metrics is scraped by Prometheus, which needs to keep reporting during an
+# outage — that is exactly when the numbers matter.
+NO_DB_ENDPOINTS = {"health", "prometheus_metrics"}
 
 
 class BaseModel(Model):
@@ -42,7 +47,7 @@ def init_db(app):
 
     @app.before_request
     def _db_connect():
-        if request.endpoint in NO_DB_ENDPOINTS or request.path == "/metrics":
+        if request.endpoint in NO_DB_ENDPOINTS:
             return
 
         try:

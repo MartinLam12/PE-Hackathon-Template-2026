@@ -58,6 +58,7 @@ view when the backend raises, so every read path falls through to Postgres.
 | `chaos/chaos_test.sh` | Fault injection and recovery evidence |
 | `loadtest/locustfile.py` | Three load profiles (tier-comparable, realistic, saturation) |
 | `app/observability.py` | Structured logging + Prometheus `/metrics` |
+| `gunicorn.conf.py` | Multiprocess metric dir lifecycle; access log off |
 | `app/alerting.py` | Alertmanager → Discord/Slack message formatting |
 | `scripts/health_watch.py` | Health poll + webhook alert |
 | `scripts/alert_webhook_bridge.py` | Alertmanager receiver |

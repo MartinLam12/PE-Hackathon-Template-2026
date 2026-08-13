@@ -1,14 +1,26 @@
 groups:
   - name: shortener_alerts
     rules:
-      - alert: ShortenerDown
+      # Per-instance: targets are app1 and app2 directly, so this fires for a
+      # single dead instance while nginx is still serving from the survivor.
+      # The {{ $labels.instance }} tells the responder which one.
+      - alert: ShortenerInstanceDown
         expr: up{job="shortener"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shortener instance {{ $labels.instance }} is unreachable"
+          description: "Prometheus cannot scrape {{ $labels.instance }}/metrics for 1 minute. Nginx should still be serving from the other instance."
+
+      - alert: ShortenerDown
+        expr: sum(up{job="shortener"}) == 0
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "URL shortener is unreachable"
-          description: "Prometheus cannot scrape /metrics through nginx for 1 minute."
+          summary: "URL shortener is completely down"
+          description: "No shortener instance has been scrapable for 1 minute — this is a full outage."
 
       - alert: HighErrorRate
         expr: |

@@ -6,7 +6,14 @@ from __future__ import annotations
 import json
 import os
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from pathlib import Path
+
+# Python puts this script's own directory on sys.path, not the project root,
+# and the project has no [build-system] so `app` is never installed into the
+# venv. Without this the container dies on import.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.alerting import deliver_alert_webhook
 
@@ -44,7 +51,9 @@ def main() -> None:
     """Start the Alertmanager webhook bridge HTTP server."""
     host = os.environ.get("WEBHOOK_BRIDGE_HOST", "0.0.0.0")
     port = int(os.environ.get("WEBHOOK_BRIDGE_PORT", "5002"))
-    server = HTTPServer((host, port), AlertHandler)
+    # Threaded: send_chat_webhook blocks for up to 10s, and Alertmanager
+    # retries a webhook it cannot reach.
+    server = ThreadingHTTPServer((host, port), AlertHandler)
     sys.stderr.write(f"alert webhook bridge listening on {host}:{port}\n")
     server.serve_forever()
 

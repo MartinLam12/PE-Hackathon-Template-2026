@@ -32,8 +32,27 @@ Every request logs (from `app/observability.py`):
 | Request rate | `flask_http_request_total` |
 | Error rate | 4xx/5xx ratio from `flask_http_request_total` |
 | Latency p95 | `flask_http_request_duration_seconds_bucket` |
+| Per-endpoint request count | `flask_http_request_duration_seconds_count{endpoint=...}` |
 | CPU / memory | cAdvisor `container_*` metrics |
-| Custom counters | `shortener_app_requests_total`, `shortener_app_errors_total` |
+
+### Why the metrics are correct under multiple workers
+
+Each gunicorn worker is its own process with its own registry. Left alone, a
+scrape returns whichever worker answered — so with 4 workers you see roughly a
+quarter of the traffic, and the number moves *down* between scrapes, which
+Prometheus reads as a counter reset. `rate()` then produces nonsense.
+
+`PROMETHEUS_MULTIPROC_DIR` (set on `app1`/`app2` in `docker-compose.yml`) puts
+`prometheus_client` in multiprocess mode: workers write to shared mmap files and
+a scrape aggregates across all of them. `gunicorn.conf.py` empties the directory
+on boot and reaps a worker's files in `child_exit`.
+
+Verified: 30 requests to a 4-worker instance, then six consecutive scrapes —
+each returned exactly 30, monotonic.
+
+For the same reason, Prometheus scrapes `app1:5000` and `app2:5000` directly
+rather than `nginx:80`. Behind the load balancer, consecutive scrapes hit
+different instances and interleave two unrelated counter series into one.
 
 ## Silver — alerting stack
 
@@ -46,13 +65,14 @@ docker compose --profile monitoring up -d --build
 
 | Service | Port | Role |
 |---------|------|------|
-| Prometheus | 9090 | Scrapes `/metrics` + cAdvisor; evaluates alert rules |
+| Prometheus | 9090 | Scrapes `app1:5000` + `app2:5000` + cAdvisor; evaluates alert rules |
 | Alertmanager | 9093 | Routes firing alerts to webhook bridge |
 | webhook-bridge | 5002 | Formats alerts for Discord/Slack |
 | health-watch | — | Polls `/health` every 60 s (backup alert path) |
 | cAdvisor | 8081 | Container CPU/memory metrics |
 
-**Alert rules:** `monitoring/alert_rules.yml` — service down, 5xx rate, 4xx rate, high CPU, high memory.
+**Alert rules:** `monitoring/alert_rules.yml` — instance down (warning), full
+outage (critical), 5xx rate, 4xx rate, high CPU, high memory.
 
 **Test alerts:**
 
@@ -73,7 +93,7 @@ chmod +x scripts/demo_incident.sh
 flowchart LR
     Nginx --> App[Flask apps]
     App --> Logs[Logs]
-    App --> Metrics["/metrics"]
+    App --> Metrics["/metrics per instance"]
     Prometheus --> Metrics
     Prometheus --> cAdvisor[cAdvisor]
     Prometheus --> Alertmanager

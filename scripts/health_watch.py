@@ -12,10 +12,18 @@ Exit codes: 0 = healthy, 1 = unhealthy (and alert sent if configured).
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
+
+from pathlib import Path
+
+# Python puts this script's own directory on sys.path, not the project root,
+# and the project has no [build-system] so `app` is never installed into the
+# venv. Without this the container dies on import.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.alerting import send_chat_webhook
 
@@ -43,8 +51,6 @@ def main() -> int:
         help="Discord/Slack webhook URL (or set ALERT_WEBHOOK_URL)",
     )
     args = parser.parse_args()
-
-    import os
 
     webhook = args.webhook or os.environ.get("ALERT_WEBHOOK_URL")
     ok, detail = check_health(args.url, args.timeout)
