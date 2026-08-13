@@ -46,7 +46,7 @@ Details: [observability.md](observability.md)
 | Capability | Where |
 |------------|-------|
 | Alert routing | Prometheus → Alertmanager → `scripts/alert_webhook_bridge.py` → `ALERT_WEBHOOK_URL` |
-| Instance down | `ShortenerInstanceDown` (`up{job="shortener"} == 0`, 1 min) — fires per instance while nginx serves from the survivor |
+| Instance down | `ShortenerInstanceDown` (`up{job="shortener"} == 0`, 1 min) — fires per instance. It is scraped per instance, so it says nothing about whether nginx can still reach the survivor; [the runbook](runbooks.md#shortenerinstancedown-warning) checks that first |
 | Full outage | `ShortenerDown` (`sum(up{job="shortener"}) == 0`, 1 min) |
 | Error rate | `HighErrorRate` (5xx > 5%, 2 min), `HighClientErrorRate` (4xx > 20%) |
 | CPU / memory | `HighAppCPU`, `HighAppMemory` from cAdvisor container metrics |

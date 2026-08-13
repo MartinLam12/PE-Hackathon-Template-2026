@@ -83,6 +83,8 @@ mlh-pe-hackathon/
 ├── docs/                    # Architecture, performance, failure modes
 ├── docker-compose.yml       # 2 app instances + Nginx + Postgres + Redis
 ├── nginx.conf               # Load balancing and failover
+├── scripts/
+│   └── nginx_upstream_reload.sh  # Reloads Nginx when the app tier's IPs move
 ├── Dockerfile               # App image
 ├── .dockerignore            # Keeps .env and local state out of the image
 ├── .env.example             # Configuration template

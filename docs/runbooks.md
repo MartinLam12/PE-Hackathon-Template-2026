@@ -14,12 +14,32 @@ failed attempts and keeps serving from the survivor, so **users may see nothing
 at all** — capacity is halved but the service is up. Treat it as urgent-but-not-
 paging, and fix it before the second instance follows.
 
+**Confirm that before believing it.** This alert fires on Prometheus failing to
+scrape an instance, which says nothing about whether Nginx can still reach the
+*other* one. If the app containers were recreated while Nginx kept running, it
+can be holding addresses that no longer belong to either instance, and losing
+one instance is then a full outage rather than a degradation — the failure in
+[failure-modes.md](failure-modes.md#nginx-caches-upstream-addresses-for-the-life-of-the-process).
+Step 1 below distinguishes the two in a couple of seconds; do it first.
+
 ### Diagnose
 
-1. Grafana **Scrape health** panel — one series at `0`, the other at `1`.
-2. `docker compose ps` — find the unhealthy container.
-3. `docker compose logs --tail=100 app1` (or `app2`) — look for the crash.
-4. Confirm the survivor is carrying the load: request rate should be unchanged,
+1. **Check users are actually being served**, and by whom:
+   ```bash
+   for i in $(seq 1 10); do
+     curl -s -o /dev/null -w "%{http_code} " localhost:8080/health
+   done; echo
+   curl -s -o /dev/null -D - localhost:8080/health | grep -i x-upstream-addr
+   ```
+   All `200` and a surviving instance's address: this is the degradation the
+   alert describes, carry on below. Any `502`: it is not — jump to
+   **[ShortenerDown](#shortenerdown-critical)** and check
+   `docker compose logs nginx` for `no live upstreams`, which means Nginx is
+   dialling addresses that are no longer the app tier's.
+2. Grafana **Scrape health** panel — one series at `0`, the other at `1`.
+3. `docker compose ps` — find the unhealthy container.
+4. `docker compose logs --tail=100 app1` (or `app2`) — look for the crash.
+5. Confirm the survivor is carrying the load: request rate should be unchanged,
    p95 higher.
 
 ### Remediate
@@ -51,6 +71,21 @@ are getting errors right now.
    ```bash
    docker compose logs --tail=100 nginx app1 app2
    ```
+4. If `app1`/`app2` are up and healthy but Nginx logs `no live upstreams` or
+   `connect() failed`, compare the addresses Nginx is dialling against the ones
+   the containers actually have:
+   ```bash
+   docker compose logs nginx | grep -o 'http://172[0-9.]*:5000' | sort -u
+   docker network inspect "$(docker compose ps -q app1 \
+     | xargs docker inspect --format '{{range $n,$_ := .NetworkSettings.Networks}}{{$n}}{{end}}')" \
+     --format '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'
+   ```
+   A mismatch is
+   [stale upstream resolution](failure-modes.md#nginx-caches-upstream-addresses-for-the-life-of-the-process).
+   `docker compose restart nginx` clears it immediately; the watcher should
+   have done it within ~5s, so if it did not, check that
+   `40-upstream-reload.sh` is still running inside the container
+   (`docker compose exec nginx ps -eo args | grep upstream-reload`).
 
 ### Remediate
 

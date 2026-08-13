@@ -124,6 +124,115 @@ flowchart TD
 | **What the user sees** | Nothing, if more than one instance is running — Nginx routes to the survivor while Docker restarts the dead instance |
 | **How it was tested** | Automated chaos test, Scenario A — see [Chaos testing](#chaos-testing) |
 
+This is true *provided Nginx is dialling the addresses the app containers
+actually have*. For thirteen days it was not, and the same fault took the whole
+service down instead — see the next section, which is the one to read first.
+
+## Nginx caches upstream addresses for the life of the process
+
+| Field | Detail |
+|-------|--------|
+| **What can break** | Any recreate of `app1`/`app2` — `docker compose up --build` is enough — while the Nginx container keeps running |
+| **What the user sees** | A **total outage**: `502` on every request, including while an app instance is perfectly healthy. Not degradation, not halved capacity |
+| **How it was tested** | Reproduced by parking an unrelated container on `app1`'s old IP, recreating `app1` onto a new one, and stopping `app2`. Before the fix: `502` x 20. After: `200` x 20 |
+
+**This is the most severe failure mode in this document**, and it was live in
+the repo, undetected, while every other row here was being written and
+verified.
+
+### What happened
+
+Open-source Nginx resolves the hostnames in an `upstream` block **once**, when
+a worker process starts, and holds those addresses for the life of that
+process. There is no way to make it re-resolve them: the `resolve` parameter
+that would is an Nginx Plus feature.
+
+The Nginx container had 13 days of uptime. `app1` and `app2` had been recreated
+during a rebuild in that window and had new IPs. The addresses Nginx still held
+had since been handed to monitoring containers, which do not listen on port
+5000. So:
+
+```
+nginx dials 172.20.0.4 -> now webhook-bridge -> connection refused
+nginx dials 172.20.0.5 -> now cadvisor       -> connection refused
+app2 actually at 172.20.0.8                  -> never dialled
+```
+
+Both "upstreams" failed, `max_fails=2` ejected both, and every request got
+`no live upstreams` — with a healthy instance sitting right there:
+
+```
+[error] 26#26: connect() failed (111: Connection refused) while connecting to
+        upstream, upstream: "http://172.20.0.4:5000/health"
+[warn]  26#26: upstream server temporarily disabled while connecting to
+        upstream, upstream: "http://172.20.0.4:5000/health"
+[error] 23#23: *42398 no live upstreams while connecting to upstream,
+        upstream: "http://shortener/health", host: "localhost:8080"
+```
+
+### Why it hid for so long
+
+Two reasons, both worth internalising.
+
+**It only appears after a recreate.** A fresh `docker compose up` resolves
+correctly and works perfectly. The system looks fine for exactly as long as
+nothing has been recreated since Nginx booted. Every chaos run and every load
+test in this repo happened to be taken in that state, which is why they all
+passed and why their numbers were not corrupted.
+
+**Failover is the only thing that exercises it.** With both instances up and
+their addresses wrong, requests still fail — but Nginx retries the other
+address, which is also wrong, and the eventual `502` looks like an application
+error. It was only when one instance was deliberately stopped that the failure
+became unmissable. **A load balancer that has never had to fail over has not
+been tested**, and neither has one whose last test predates its last rebuild.
+
+The monitoring stack did not cause this. It only revealed it, by claiming the
+vacated IPs. Any container recreate breaks failover.
+
+### The fix
+
+Two mechanisms, in [`docker-compose.yml`](../docker-compose.yml) and
+[`scripts/nginx_upstream_reload.sh`](../scripts/nginx_upstream_reload.sh),
+because neither covers everything alone:
+
+1. Nginx declares `depends_on: {app1, app2}` with `restart: true`, so Compose
+   stops Nginx, recreates the apps, and starts Nginx again. A plain
+   `docker compose up --build` cannot leave a stale resolution behind.
+2. A watcher in the Nginx container reloads it when the app tier's addresses
+   change. `depends_on` only fires when Compose updates the apps as part of a
+   run that also selects Nginx; a targeted `docker compose up -d
+   --force-recreate app1` never considers dependents — and that is the cache
+   A/B workflow in [performance.md](performance.md#reproducing). The watcher
+   covers that case, and anything else that moves a container, within ~5s.
+
+Both keep the `upstream` block, which is the point: the alternative fix —
+`resolver` plus a variable in `proxy_pass` to re-resolve per request — was
+implemented, measured, and rejected because it bypasses the `upstream` block
+and costs 2.2x throughput. That measurement is in
+[performance.md](performance.md#what-upstream-keepalive-is-worth).
+
+### What this does not fix
+
+A reload cannot help if Nginx never learns the addresses moved. The watcher
+polls every 5 seconds and deliberately does nothing while either instance is
+unresolvable, so a container that moves *while another is down* is picked up
+when the second one returns, not before. In exchange it never reloads against
+a config Nginx cannot parse.
+
+### Detecting it
+
+`X-Upstream-Addr` on any response names the backend that served it. Two
+addresses alternating means both instances are in rotation; one address
+repeating, or `502`s with `no live upstreams` in `docker compose logs nginx`,
+means they are not.
+
+```bash
+for i in $(seq 1 6); do
+  curl -s -o /dev/null -D - localhost:8080/health | grep -i x-upstream-addr
+done
+```
+
 ## Gunicorn worker death
 
 | Field | Detail |
@@ -185,15 +294,21 @@ docker compose exec -T app1 uv run seed.py
 
 Each scenario runs a background poller against the load balancer every 0.2s and reports how many requests failed while the fault was active.
 
-### Results (2026-07-30)
-
+### Results (2026-08-13)
 
 | # | Fault injected | Expected | Observed |
 |---|---|---|---|
-| **A** | `kill -QUIT 1` inside `app1` (kills the gunicorn master) | LB serves from `app2`; Docker restarts `app1` | `RestartCount` 0 -> 1, healthy again after ~5s, **41/41 polled requests returned 200** |
+| **A** | `kill -QUIT 1` inside `app1` (kills the gunicorn master) | LB serves from `app2`; Docker restarts `app1` | `RestartCount` 0 -> 1, healthy again after ~5s, **45/45 polled requests returned 200** |
 | **B** | `docker compose stop postgres` | `503` JSON on DB routes, `/health` stays `200`, no crash | `GET /urls` -> `503 service_unavailable`, `/health` -> `200`, both containers stayed up, recovered ~2s after restart |
-| **C** | `kill -9` a gunicorn worker | Master respawns it, no requests lost | 5 gunicorn processes before and after, container never exited, **39/39 polled requests returned 200** |
+| **C** | `kill -9` a gunicorn worker | Master respawns it, no requests lost | 5 gunicorn processes before and after, container never exited, **40/40 polled requests returned 200** |
 | **D** | `docker compose stop redis` | Reads fall through to Postgres | redirect -> `302`, `/urls` -> `200`, `/urls/<code>` -> `200`, `POST /urls` -> `201`, **18/18 polled requests returned 200**, recovered ~6s |
+
+Scenario A is the one that matters here, and it is worth being precise about
+what it proves and what it does not. It kills the application *process* inside
+a container that keeps its IP address, so it exercises `max_fails` ejection —
+not stale DNS. It passed throughout the thirteen days the load balancer was
+broken. Verifying failover after a rebuild needs the explicit check in
+[Detecting it](#detecting-it) above.
 
 ### Chaos recovery sequence (Scenario A)
 
