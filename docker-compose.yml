@@ -76,9 +76,30 @@ services:
       - "8080:80"
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # Backstop for the same staleness problem. `depends_on` below only fires
+      # when Compose updates app1/app2 as part of a run that also selects
+      # nginx; a targeted `up -d --force-recreate app1` never considers
+      # dependents. This watcher reloads nginx when the app tier's addresses
+      # move, whatever moved them.
+      - ./scripts/nginx_upstream_reload.sh:/docker-entrypoint.d/40-upstream-reload.sh:ro
+    # `restart: true` is load-bearing, not tidiness. Nginx resolves the
+    # hostnames in its `upstream` block once, at startup, and holds those
+    # addresses for the life of the process (see nginx.conf). Recreating app1
+    # or app2 hands them new IPs, and an nginx that kept running is left
+    # dialling addresses that now belong to other containers — which took the
+    # whole service down until someone thought to restart nginx by hand.
+    # This tells Compose to restart nginx whenever it updates either app, so
+    # a plain `docker compose up --build` cannot leave a stale resolution
+    # behind. It is what buys the right to keep the `upstream` block, and with
+    # it keepalive and max_fails ejection, instead of paying for per-request
+    # DNS re-resolution — measured at 2.2x throughput in docs/performance.md.
     depends_on:
-      - app1
-      - app2
+      app1:
+        condition: service_started
+        restart: true
+      app2:
+        condition: service_started
+        restart: true
 
   prometheus:
     profiles: ["monitoring"]
