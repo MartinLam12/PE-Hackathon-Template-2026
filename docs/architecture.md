@@ -85,4 +85,4 @@ view when the backend raises, so every read path falls through to Postgres.
 - [incident-response.md](incident-response.md) — IR Bronze/Silver/Gold checklist
 - [runbooks.md](runbooks.md) — alert response playbooks
 - [observability.md](observability.md) — logs, metrics, monitoring stack
-- [coverage-gaps-for-person-1.md](coverage-gaps-for-person-1.md) — coverage state
+- [test-coverage.md](test-coverage.md) — coverage state and what coverage cannot show

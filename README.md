@@ -358,7 +358,7 @@ The suite is split by scope:
 
 Both suites share `tests/conftest.py`, which swaps Postgres for a throwaway SQLite file so no live database is needed.
 
-Current coverage: **100%** (57 tests, gate at 90%). See [docs/coverage-gaps-for-person-1.md](docs/coverage-gaps-for-person-1.md).
+Current coverage: **100%** (57 tests, gate at 90%). See [docs/test-coverage.md](docs/test-coverage.md).
 
 ## CI
 

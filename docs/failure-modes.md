@@ -103,7 +103,7 @@ All error responses use the same JSON shape:
 |-------|--------|
 | **What can break** | Random 6-char code collides 5 times in a row on insert |
 | **What the user sees** | `503` — `{ "error": "service_unavailable", "message": "Could not create a unique short URL" }` |
-| **How it was tested** | Not yet covered — see [coverage-gaps-for-person-1.md](coverage-gaps-for-person-1.md) |
+| **How it was tested** | `tests/integration/test_url_collisions.py::test_create_url_collision_exhaustion_returns_503` (forces five consecutive `IntegrityError`s), and `::test_create_url_retries_after_short_code_collision` for the recovery path |
 
 ```mermaid
 flowchart TD
