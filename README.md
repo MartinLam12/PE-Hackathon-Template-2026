@@ -83,6 +83,8 @@ mlh-pe-hackathon/
 ├── docs/                    # Architecture, performance, failure modes
 ├── docker-compose.yml       # 2 app instances + Nginx + Postgres + Redis
 ├── nginx.conf               # Load balancing and failover
+├── scripts/
+│   └── nginx_upstream_reload.sh  # Reloads Nginx when the app tier's IPs move
 ├── Dockerfile               # App image
 ├── .dockerignore            # Keeps .env and local state out of the image
 ├── .env.example             # Configuration template
@@ -235,7 +237,46 @@ Handlers live in `app/__init__.py` (`BadRequest`, `NotFound`, `ServiceUnavailabl
 
 A `503` can also mean the pooled database connection we were handed was dead (for example, Postgres restarted underneath us). The error handler evicts idle pooled connections when that happens, so the next request reconnects instead of drawing another dead handle.
 
-See [docs/failure-modes.md](docs/failure-modes.md) for what can break, what users see, and how each case was tested. See [docs/architecture.md](docs/architecture.md) for system diagrams, and [docs/performance.md](docs/performance.md) for the bottleneck analysis.
+See [docs/failure-modes.md](docs/failure-modes.md) for what can break, what users see, and how each case was tested. See [docs/architecture.md](docs/architecture.md) for system diagrams, [docs/performance.md](docs/performance.md) for the bottleneck analysis, and [docs/observability.md](docs/observability.md) for logging and metrics.
+
+## Observability (Incident Response — complete)
+
+Bronze through Gold implemented. Full guide: [docs/incident-response.md](docs/incident-response.md).
+
+```bash
+# Set ALERT_WEBHOOK_URL in .env, then:
+docker compose --profile monitoring up -d --build
+```
+
+| Tier | Evidence |
+|------|----------|
+| Bronze | Structured logs + `/metrics` (aggregated across gunicorn workers) + manual curl checks |
+| Silver | 6 alert rules + Alertmanager + webhook + health-watch (60 s) |
+| Gold | Grafana dashboard (6 panels) + [runbooks.md](docs/runbooks.md) |
+
+| URL | Service |
+|-----|---------|
+| http://localhost:8080/health | Liveness |
+| http://localhost:8080/metrics | Prometheus metrics (also scraped per-instance at `app1:5000`, `app2:5000`) |
+| http://localhost:9090 | Prometheus |
+| http://localhost:9093 | Alertmanager |
+| http://localhost:3000 | Grafana (admin/admin) |
+
+Test alerts: `./scripts/demo_incident.sh`
+
+`/metrics` is reachable through nginx for manual inspection. Prometheus does
+not use that path — it scrapes each app instance directly, because scraping
+through a load balancer interleaves two instances' counters into one series.
+Nothing on `/metrics` is sensitive, but a real deployment would keep it off
+the public listener.
+
+## Reliability roadmap status
+
+| Tier | Requirement | Status |
+|------|-------------|--------|
+| **Bronze** | Automated tests + CI + `/health` | Done |
+| **Silver** | 50%+ coverage, integration tests, CI gate, error docs | Done (100% coverage) |
+| **Gold** | 70%+ coverage, graceful errors, chaos tests, failure-mode docs | Done |
 
 ## Scaling and load testing
 
@@ -248,18 +289,26 @@ client -> nginx :8080 -> app1 :5000 -+
 
 Measured with Locust ([loadtest/](loadtest/), raw results in [loadtest/results/](loadtest/results/)):
 
+All figures below were re-measured on 2026-08-13, after the load balancer bug
+described in [docs/failure-modes.md](docs/failure-modes.md#nginx-caches-upstream-addresses-for-the-life-of-the-process):
+
 | | Users | Topology | Throughput | p95 | Errors |
 |---|---|---|---|---|---|
-| Bronze | 50 | 1 instance | 101 req/s | 14 ms | 0% |
-| Silver | 200 | 2 instances + LB | 371 req/s | 110 ms | 0% |
-| **Gold** | **500** | **2 instances + LB + Redis** | **960 req/s** | **15 ms** | **0%** |
+| Bronze | 50 | 1 instance | 101 req/s | 11 ms | 0% |
+| Silver | 200 | 2 instances + LB | 390 req/s | 7 ms | 0% |
+| **Gold** | **500** | **2 instances + LB + Redis** | **971 req/s** | **23 ms** | **0%** |
 
-With think time removed the stack sustained **3,132 req/s with zero failures**. At that point the app containers were at ~347% CPU while Postgres sat under 10% — the ceiling is application CPU, not the database.
+Those three are all capped by the load generator's think time, not by the
+service — at ~1.9 req/s per simulated user, the throughput column is really
+counting users. With think time removed the stack sustained **3,858 req/s with
+one failed request in 231,585 (0.0004%)**. At that point the app containers
+were at ~460% CPU while Postgres sat under 22% — the ceiling is application
+CPU, not the database.
 
 Two changes did the work:
 
 - **Pagination on `GET /urls`.** It previously returned every row in the table on every request. A default response went from ~422 KB to 10.7 KB — 40x smaller, and the largest single win.
-- **Redis caching** on the redirect and detail routes, shared by both instances so a value cached by one is a hit on the other. **99.8% hit rate**, worth ~20% throughput and 24% off p95 — measured against the same build with `CACHE_DISABLED=1`.
+- **Redis caching** on the redirect and detail routes, shared by both instances so a value cached by one is a hit on the other. **99.8% hit rate**, worth ~31% throughput and 27% off p95 — measured against the same build with `CACHE_DISABLED=1`.
 
 Full analysis, including the two bugs the testing uncovered, is in [docs/performance.md](docs/performance.md).
 
@@ -309,7 +358,7 @@ The suite is split by scope:
 
 Both suites share `tests/conftest.py`, which swaps Postgres for a throwaway SQLite file so no live database is needed.
 
-Current coverage: **96%** (roadmap targets are 50% for Silver, 70% for Gold). Remaining uncovered lines are catalogued in [docs/coverage-gaps-for-person-1.md](docs/coverage-gaps-for-person-1.md).
+Current coverage: **100%** (57 tests, gate at 90%). See [docs/test-coverage.md](docs/test-coverage.md).
 
 ## CI
 

@@ -10,21 +10,34 @@ Raw results are in [../loadtest/results/](../loadtest/results/), produced by
 
 ## Summary
 
+All figures on this page were re-measured on 2026-08-13, after the load
+balancer bug in
+[failure-modes.md](failure-modes.md#nginx-caches-upstream-addresses-for-the-life-of-the-process).
+
 | | Bronze | Silver | Gold |
 |---|---|---|---|
 | Concurrent users | 50 | 200 | **500** |
 | Topology | 1 instance | 2 instances + Nginx | 2 instances + Nginx + Redis |
-| Requests | 4,343 | 21,905 | **56,712** |
+| Requests | 4,458 | 23,066 | **57,336** |
 | Failures | 0 | 0 | **0** |
-| Throughput | 101 req/s | 371 req/s | **960 req/s** |
-| Median | 6 ms | 15 ms | **2 ms** |
-| p95 | 14 ms | 110 ms | **15 ms** |
+| Throughput | 101 req/s | 390 req/s | **971 req/s** |
+| Median | 5 ms | 3 ms | **2 ms** |
+| p95 | 11 ms | 7 ms | **23 ms** |
 
 Gold targets: 500+ concurrent users **and** 100+ req/s, error rate under 5%.
-Measured: 500 users, 960 req/s, **0% errors**. All three met.
+Measured: 500 users, 971 req/s, **0% errors**. All three met.
 
 The Gold run uses the same `ShortenerUser` workload as Bronze and Silver, so
-the columns compare like with like.
+the request mix compares like with like — but all three columns were measured
+on today's build, and Bronze and Silver originally measured builds that
+predate pagination, caching and pooling. They are three concurrencies of one
+system, not three generations of it. See
+[load-testing.md](load-testing.md#about-these-numbers).
+
+None of these three rows saturates the service. At 0.1–1 s of think time each
+simulated user issues about 1.9 req/s, so the throughput column is counting
+users; the capacity measurement is
+[Bottleneck 3](#bottleneck-3-the-real-ceiling-is-application-cpu).
 
 ---
 
@@ -123,8 +136,8 @@ From Redis itself, over a 60-second read-heavy run:
 
 ```bash
 docker compose exec redis redis-cli INFO stats | grep keyspace
-keyspace_hits:174556
-keyspace_misses:420
+keyspace_hits:214857
+keyspace_misses:412
 ```
 
 **99.8% hit rate.**
@@ -138,24 +151,30 @@ proves nothing). Both arms reset the database to the seeded 2,000 rows first.
 
 | Saturation, 200 users, no think time | Cache ON | Cache OFF | Delta |
 |---|---|---|---|
-| Requests | 188,075 | 157,027 | +19.8% |
-| Throughput | **3,132 req/s** | 2,615 req/s | **+19.7%** |
-| Median | 50 ms | 59 ms | −15% |
-| p95 | **130 ms** | 170 ms | **−24%** |
-| p99 | 190 ms | 230 ms | −17% |
-| Failures | 0 | 0 | — |
+| Requests | 231,585 | 176,573 | +31.2% |
+| Throughput | **3,858 req/s** | 2,940 req/s | **+31.2%** |
+| Median | 40 ms | 50 ms | −20% |
+| p95 | **110 ms** | 150 ms | **−27%** |
+| p99 | 140 ms | 230 ms | −39% |
+| Failures | 1 (0.0004%) | 0 | — |
 
-Caching is worth roughly **20% throughput and 24% off p95**. Real and worth
+Caching is worth roughly **31% throughput and 27% off p95**. Real and worth
 having — but not the order of magnitude the naive story predicts, and less than
 the pagination fix. The next section explains why.
+
+The one failure in the cache-ON arm was a `502` on a `POST /urls`, and it is
+the [known trade-off](#known-limits-and-trade-offs) rather than a new problem:
+`proxy_next_upstream` will not retry a non-idempotent request, so a POST that
+picks up a pooled upstream connection the backend has just closed fails
+instead of moving to the other instance. One in 231,585.
 
 > Earlier, uncontrolled runs of this comparison showed only ~2%. Those arms ran
 > against databases of different sizes (the table had grown from 2,000 to 57,000
 > rows across a day of testing) and with a load generator that was never
 > saturating the service. The numbers above come from paired runs that reset the
 > database first and remove think time. Repeated controlled pairs gave +9%,
-> +17%, +20% — the direction is consistent, the magnitude drifts with how loaded
-> the test machine is.
+> +17%, +20%, +31% — the direction is consistent, the magnitude drifts with how
+> loaded the test machine is.
 
 ---
 
@@ -165,30 +184,31 @@ Container CPU, sampled three times during a saturation run:
 
 | Container | CPU | Memory |
 |---|---|---|
-| **app1** | **171% – 174%** | 235 MiB |
-| **app2** | **173% – 175%** | 235 MiB |
-| nginx | 43% – 53% | 11 MiB |
-| redis | 11% | 11 MiB |
-| **postgres** | **7% – 10%** | 134 MiB |
+| **app1** | **204% – 246%** | 168 MiB |
+| **app2** | **225% – 261%** | 167 MiB |
+| nginx | 73% – 97% | 15 MiB |
+| redis | 15% – 26% | 11 MiB |
+| **postgres** | **14% – 22%** | 138 MiB |
 
-Host CPU: 72% user, 26% sys, **1.4% idle**.
-
-The two app containers burn ~347% CPU — three and a half cores — while Postgres
-sits under 10%. **The database was never the constraint.** The limit is Python
+The two app containers burn ~460% CPU — four and a half cores — while Postgres
+sits under 22%. **The database was never the constraint.** The limit is Python
 request handling: WSGI overhead, JSON serialization, ORM object construction.
-That is why caching a query Postgres answers cheaply buys 20% rather than 10x.
+That is why caching a query Postgres answers cheaply buys 31% rather than 10x.
+
+Nginx at well under one core, proxying 3,858 req/s, is the thing to keep an eye
+on: it is that cheap only because it reuses upstream connections. See below.
 
 ```mermaid
 flowchart LR
-    subgraph saturated ["Saturated (~347% CPU)"]
+    subgraph saturated ["Saturated (~460% CPU)"]
         App["app1 + app2<br/>Flask / gunicorn"]
     end
     subgraph idle ["Nowhere near saturated"]
-        NG["nginx ~47%"]
-        RD["redis ~11%"]
-        PG["postgres ~8%"]
+        NG["nginx ~85%"]
+        RD["redis ~20%"]
+        PG["postgres ~18%"]
     end
-    Load["3,132 req/s"] --> NG --> App
+    Load["3,858 req/s"] --> NG --> App
     App --> RD
     App --> PG
 ```
@@ -201,7 +221,53 @@ What to do next, in expected-value order:
    tuples instead of full model instances.
 3. **Redirect without Flask** — a redirect is a cache lookup and a 302. Nginx
    could serve it from Redis and never wake Python.
-4. Only then, database work. It is under 10%.
+4. Only then, database work. It is under 22%.
+
+---
+
+## What upstream keepalive is worth
+
+`keepalive 32` in [`nginx.conf`](../nginx.conf) is one line and looks like a
+micro-optimisation. It is not, and this section exists so that nobody removes
+it the way we nearly did.
+
+Fixing the load balancer bug in
+[failure-modes.md](failure-modes.md#nginx-caches-upstream-addresses-for-the-life-of-the-process)
+meant choosing how Nginx should find the app instances. The obvious fix — a
+`resolver` directive plus a variable in `proxy_pass`, so the hostnames are
+re-resolved per request — was written first, and it works: failover survives
+any container recreate. It also **bypasses the `upstream` block**, because a
+variable `proxy_pass` does not use one, and with it goes `keepalive` and
+`max_fails`.
+
+Three configurations, 45-second `SaturationUser` runs, same machine, same
+database state, back to back:
+
+| Nginx configuration | Requests | Throughput | Nginx CPU | app1 + app2 CPU |
+|---|---|---|---|---|
+| `upstream` + `keepalive 32` | **155,438** | ~3,450 req/s | **82%** | ~510% |
+| `upstream`, keepalive removed | 90,816 | ~2,020 req/s | 655% | ~198% |
+| `resolver` + variable `proxy_pass` | 69,478 | ~1,540 req/s | 668% | ~205% |
+
+**Keepalive is worth about 1.7x on its own, and the per-request DNS
+re-resolution costs a further 23% on top — 2.2x end to end.** The CPU columns
+explain it and are the more useful half of the table: without connection reuse
+Nginx goes from 0.8 of a core to 6.6, and *becomes the bottleneck*. The app
+containers drop from ~510% to ~200% CPU not because they got faster but
+because they are starved — they cannot get work through a proxy that is
+spending all its time on TCP handshakes.
+
+That would have quietly invalidated
+[Bottleneck 3](#bottleneck-3-the-real-ceiling-is-application-cpu): "the ceiling
+is application CPU" stops being true the moment you drop keepalive, and the
+whole "what to do next" list above would have been wrong.
+
+So the fix keeps the `upstream` block and solves staleness by making sure Nginx
+is never left holding an old resolution — Compose restarts it when it updates
+the apps, and [`scripts/nginx_upstream_reload.sh`](../scripts/nginx_upstream_reload.sh)
+reloads it if the addresses move any other way. A reload re-resolves the
+upstream names and costs nothing measurable; re-resolving per request costs
+more than half the throughput of the service.
 
 ---
 
@@ -262,7 +328,7 @@ in-flight requests.
 
 This is the "optimistic" strategy SQLAlchemy's pooling docs describe — let the
 failure happen, then invalidate. The alternative, "pessimistic" `pool_pre_ping`,
-costs a `SELECT 1` per checkout; at ~3,000 req/s we preferred not to pay it.
+costs a `SELECT 1` per checkout; at ~3,900 req/s we preferred not to pay it.
 
 **Verified.** With 47 pooled connections open, then a Postgres restart: 30/30
 requests returned 200. Before the fix, the same test returned `503 503 200 ...`.
@@ -299,7 +365,10 @@ the run can gate a pipeline the way pytest does. Override with
 - **Nginx does not retry POSTs.** `proxy_next_upstream` excludes non-idempotent
   requests, so a create landing on an instance mid-restart fails rather than
   being silently retried. Retrying could double-create. The right fix is draining
-  instances before they go down.
+  instances before they go down. Measured rate under saturation: **1 failed
+  POST in 231,585 requests (0.0004%)**, from a pooled upstream connection the
+  backend closed as the request picked it up. Keepalive makes that race
+  possible; it is worth 1.7x throughput, so the race stays.
 
 ---
 
@@ -324,6 +393,12 @@ uv run locust -f loadtest/locustfile.py SaturationUser \
   --headless -u 200 -r 50 --run-time 60s --csv loadtest/results/sat_cache_on
 docker compose exec redis redis-cli INFO stats | grep keyspace
 
+# A recreate can move the app containers to new IPs. Naming services on the
+# command line means Compose never considers nginx, so its `depends_on
+# restart: true` does not fire here; scripts/nginx_upstream_reload.sh catches
+# it within ~5s instead. Give it that long before measuring, and confirm with
+# `curl -sD- -o/dev/null localhost:8080/health | grep -i x-upstream-addr`
+# that both instances are still in rotation.
 CACHE_DISABLED=1 docker compose up -d --force-recreate app1 app2
 uv run locust -f loadtest/locustfile.py SaturationUser \
   --host http://localhost:8080 --processes 4 \
@@ -337,5 +412,10 @@ docker stats --no-stream
 generator, application, database, and cache all share this one machine, so the
 generator competes with the service for CPU and absolute throughput would be
 higher with a dedicated load box. Relative comparisons — which is what the A/B is
-for — are unaffected. Numbers were taken after several hours of continuous
-testing, so tail latencies are worse than a cold machine would show.
+for — are unaffected.
+
+The 2026-08-13 re-runs on this page came from a machine that had been running
+tests for under an hour, where the originals were taken after several hours of
+continuous testing. That is the most likely reason saturation throughput came
+out higher this time (3,858 req/s against 3,132) rather than anything in the
+code: the fix restored the previous Nginx behaviour, it did not improve on it.
