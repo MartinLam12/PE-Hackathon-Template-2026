@@ -41,8 +41,6 @@ def seed(if_empty=False):
         db.connect(reuse_if_open=True)
 
         if if_empty and ShortURL.table_exists() and ShortURL.select().count():
-            # Already seeded (or at least in use) — the compose `seed` service
-            # runs this on every `up`, so it must be a no-op on warm stacks.
             db.close()
             return
 

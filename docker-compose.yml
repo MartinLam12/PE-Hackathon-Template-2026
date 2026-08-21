@@ -61,10 +61,6 @@ services:
       timeout: 3s
       retries: 5
 
-  # One-shot idempotent seeder. Runs on every `up` but exits immediately
-  # when the urls table already has rows (--if-empty), so warm stacks pay
-  # nothing. Both apps gate on its exit code, which is what turns "fresh
-  # stack 500s on first POST" into something that cannot happen.
   seed:
     <<: *app
     restart: "no"
@@ -76,10 +72,6 @@ services:
   app1:
     <<: *app
     ports:
-      # Host side is overridable because 5001 is contested on some dev
-      # machines (SSH tunnels, other projects' containers). Load-testing
-      # docs assume the default; run APP1_HOST_PORT=5003 docker compose up
-      # to move it without touching anything else.
       - "${APP1_HOST_PORT:-5001}:5000"
     depends_on:
       postgres:
@@ -137,8 +129,6 @@ services:
     ports:
       - "5173:5173"
     environment:
-      # Vite dev server proxies /urls and /health to the app tier through
-      # nginx, so the browser only ever talks to :5173 and CORS never comes up.
       BACKEND_URL: http://nginx
       # Short links still redirect through nginx, not the SPA.
       VITE_SHORT_LINK_BASE: http://localhost:8080
