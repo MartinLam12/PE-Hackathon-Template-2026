@@ -1,3 +1,4 @@
+import argparse
 import csv
 import os
 from pathlib import Path
@@ -34,10 +35,15 @@ def sync_sequence(model):
     )
 
 
-def seed():
+def seed(if_empty=False):
     app = create_app()
     with app.app_context():
         db.connect(reuse_if_open=True)
+
+        if if_empty and ShortURL.table_exists() and ShortURL.select().count():
+            db.close()
+            return
+
         db.create_tables([User, ShortURL, Event])
         load_csv(User, "users.csv", ["id", "username", "email", "created_at"])
         load_csv(
@@ -67,4 +73,11 @@ def seed():
 
 
 if __name__ == "__main__":
-    seed()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--if-empty",
+        action="store_true",
+        help="Skip seeding when the urls table already has rows",
+    )
+    args = parser.parse_args()
+    seed(if_empty=args.if_empty)

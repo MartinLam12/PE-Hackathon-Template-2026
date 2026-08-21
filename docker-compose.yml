@@ -61,13 +61,35 @@ services:
       timeout: 3s
       retries: 5
 
+  seed:
+    <<: *app
+    restart: "no"
+    command: ["uv", "run", "python", "seed.py", "--if-empty"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   app1:
     <<: *app
     ports:
-      - "5001:5000"
+      - "${APP1_HOST_PORT:-5001}:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
 
   app2:
     <<: *app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
 
   nginx:
     image: nginx:1.27-alpine
@@ -100,6 +122,22 @@ services:
       app2:
         condition: service_started
         restart: true
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      BACKEND_URL: http://nginx
+      # Short links still redirect through nginx, not the SPA.
+      VITE_SHORT_LINK_BASE: http://localhost:8080
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.ts:/app/vite.config.ts
+    depends_on:
+      - nginx
 
   prometheus:
     profiles: ["monitoring"]
