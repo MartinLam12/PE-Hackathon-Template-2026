@@ -5,7 +5,13 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Toaster } from "@/components/ui/sonner"
-import { api, errorMessage, shortLink, type ShortURL } from "@/lib/api"
+import {
+  api,
+  errorMessage,
+  shortHost,
+  shortLink,
+  type ShortURL,
+} from "@/lib/api"
 
 function CopyButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false)
@@ -121,7 +127,10 @@ export default function App() {
               rel="noreferrer"
               className="hover:underline"
             >
-              /{created.short_code}
+              <span className="text-muted-foreground">{shortHost()}/</span>
+              <span className="font-medium text-violet-500 dark:text-violet-400">
+                {created.short_code}
+              </span>
             </a>
             <CopyButton value={shortLink(created.short_code)} />
           </div>

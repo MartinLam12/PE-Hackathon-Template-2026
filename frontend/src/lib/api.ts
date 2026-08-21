@@ -35,3 +35,8 @@ export function shortLink(code: string): string {
     import.meta.env.VITE_SHORT_LINK_BASE ?? window.location.origin
   return `${base}/${code}`
 }
+
+export function shortHost(): string {
+  return new URL(import.meta.env.VITE_SHORT_LINK_BASE ?? window.location.origin)
+    .host
+}
