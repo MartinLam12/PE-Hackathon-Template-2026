@@ -101,6 +101,24 @@ services:
         condition: service_started
         restart: true
 
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      # Vite dev server proxies /urls and /health to the app tier through
+      # nginx, so the browser only ever talks to :5173 and CORS never comes up.
+      BACKEND_URL: http://nginx
+      # Short links still redirect through nginx, not the SPA.
+      VITE_SHORT_LINK_BASE: http://localhost:8080
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.ts:/app/vite.config.ts
+    depends_on:
+      - nginx
+
   prometheus:
     profiles: ["monitoring"]
     image: prom/prometheus:v2.55.1
